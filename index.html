@@ -17,7 +17,6 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,400;0,500;0,600;1,400&family=Great+Vibes&family=Inter:wght@300;400;500;600&display=swap" rel="stylesheet">
-<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
 <style>
 /* Layout: app de una columna (máx. 560px) con barra de pestañas abajo y hojas que suben desde abajo */
 :root {
@@ -771,7 +770,7 @@ label.upload input { position: absolute; opacity: 0; width: 1px; height: 1px; }
         (wa ? ' · <a href="' + wa + '" target="_blank" rel="noopener">WhatsApp</a>' : '') + (instaLabel(c.insta) ? ' · <a href="https://instagram.com/' + encodeURIComponent(normInsta(c.insta)) + '" target="_blank" rel="noopener">' + esc(instaLabel(c.insta)) + '</a>' : '') + '</p></div>';
       if (card) {
         h += cardHTML(card, c) + '<div class="card-actions">' + (S.designs.length ? '<button class="btn sm" data-a="change-card" data-id="' + card.id + '">Cambiar de tarjeta</button>' : '') +
-          '<button class="btn sm" data-a="show-qr" data-id="' + card.id + '">QR para añadirla</button>' +
+          '<button class="btn sm" data-a="show-qr" data-id="' + card.id + '">En su móvil</button>' +
           (card.stamps > 0 ? '<button class="btn sm" data-a="undo-stamp" data-id="' + card.id + '">Quitar último sello</button>' : '') + '</div>';
         if (isFull(card)) h += '<div class="alert"><span><b>Tarjeta completa.</b> ¿Qué quieres hacer?</span><div class="row">' +
           '<button class="btn" data-a="full-reset" data-id="' + card.id + '">Ponerla a 0</button><button class="btn" data-a="full-new" data-id="' + card.id + '">Darle una nueva</button></div>' +
@@ -929,15 +928,11 @@ label.upload input { position: absolute; opacity: 0; width: 1px; height: 1px; }
       var cl = client(d.clientId);
       return {
         title: 'Tarjeta de ' + esc(first(cl && cl.name)),
-        body: '<div class="qrwrap" id="qrbox"></div>' +
-          '<p style="margin:0;text-align:center">Enséñale este QR a <b>' + esc(first(cl && cl.name)) + '</b>. Lo escanea con la cámara del móvil y se guarda la tarjeta en su Google Wallet.</p>' +
-          '<p class="small muted" style="margin:0;text-align:center">De momento es un QR de prueba. Funcionará cuando conectemos Google Wallet.</p>',
-        foot: '<button class="btn full" data-a="sheet-close">Hecho</button>',
-        after: function () {
-          var box = $('#qrbox');
-          if (window.QRCode) new window.QRCode(box, { text: 'https://missnails.app/tarjeta/' + d.passId, width: 220, height: 220, colorDark: '#25304f', colorLight: '#ffffff' });
-          else box.innerHTML = '<span class="small" style="color:#25304f">No se ha podido dibujar el QR.</span>';
-        }
+        // Sin QR hasta que exista la tarjeta para el móvil de la clienta (web o Wallet): un QR que
+        // no lleva a ningún sitio nuestro confunde a la clienta y podría mandarla a una web ajena.
+        body: '<p style="margin:0">La tarjeta de <b>' + esc(first(cl && cl.name)) + '</b> ya está guardada en tu app y puedes sellarla.</p>' +
+          '<p class="small muted" style="margin:0">Muy pronto aquí saldrá un QR para que la clienta se lleve la tarjeta a su móvil. De momento no hace falta que escanee nada.</p>',
+        foot: '<button class="btn full" data-a="sheet-close">Hecho</button>'
       };
     },
 
