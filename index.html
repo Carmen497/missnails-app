@@ -338,6 +338,7 @@ label.upload input { position: absolute; opacity: 0; width: 1px; height: 1px; }
   function save() {
     try { localStorage.setItem(KEY, JSON.stringify(S)); }
     catch (e) { toast('No se ha podido guardar. Puede que el móvil no tenga espacio.'); }
+    if (typeof nubeLuego === 'function') nubeLuego();
   }
 
   // ---------- Utilidades ----------
@@ -564,6 +565,86 @@ label.upload input { position: absolute; opacity: 0; width: 1px; height: 1px; }
   }
   function evKey(e) { return e.id + '|' + e.fecha; }
 
+  // ---------- Nube (Supabase): copia automática de todos los datos ----------
+  // La clave "publishable" es pública a propósito: sin iniciar sesión no deja leer ni guardar nada,
+  // y cada usuaria solo puede ver sus propias copias. La contraseña nunca se guarda en el móvil.
+  var SB_URL = 'https://lmzzhercdtmsafpeoive.supabase.co';
+  var SB_KEY = 'sb_publishable_Z8l9dzuZBZLGbt7MZqhbew_5_9ufF74';
+  var NUBEK = 'missnails-paula-nube';
+  var nube = readLS(NUBEK, {});
+  var nubeState = { busy: false, timer: null, error: '' };
+  var fmtStamp = new Intl.DateTimeFormat('es-ES', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  function nubeOn() { return !!(nube && nube.rt); }
+  function hashStr(s) { var h = 5381; for (var i = 0; i < s.length; i++) h = ((h * 33) ^ s.charCodeAt(i)) >>> 0; return s.length + '-' + h.toString(36); }
+  function hayReales() { return S.clients.some(function (c) { return !c.ejemplo; }); }
+  function sbAuth(grant, body) {
+    return fetch(SB_URL + '/auth/v1/token?grant_type=' + grant, { method: 'POST', headers: { apikey: SB_KEY, 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+      .then(function (r) {
+        return r.json().catch(function () { return {}; }).then(function (j) {
+          if (!r.ok || !j.access_token || !j.refresh_token) { var e = new Error('auth'); e.status = r.status || 400; throw e; }
+          nube.at = j.access_token; nube.rt = j.refresh_token; nube.exp = Date.now() + (+j.expires_in || 3600) * 1000;
+          if (j.user && j.user.email) nube.email = String(j.user.email).slice(0, 120);
+          nube.out = false; writeLS(NUBEK, nube); return nube.at;
+        });
+      });
+  }
+  var sbRefreshing = null;
+  function sbToken() {
+    if (!nube.rt) return Promise.reject(Object.assign(new Error('out'), { status: 401 }));
+    if (nube.at && nube.exp > Date.now() + 60000) return Promise.resolve(nube.at);
+    if (!sbRefreshing) sbRefreshing = sbAuth('refresh_token', { refresh_token: nube.rt }).then(function (t) { sbRefreshing = null; return t; }, function (e) {
+      sbRefreshing = null;
+      if (e.status === 400 || e.status === 401) { nube = { email: nube.email, out: true }; writeLS(NUBEK, nube); }
+      throw e;
+    });
+    return sbRefreshing;
+  }
+  function sb(path, opt) {
+    opt = opt || {};
+    return sbToken().then(function (t) {
+      var h = Object.assign({ apikey: SB_KEY, Authorization: 'Bearer ' + t, 'Content-Type': 'application/json' }, opt.headers || {});
+      return fetch(SB_URL + '/rest/v1/' + path, { method: opt.method || 'GET', headers: h, body: opt.body });
+    }).then(function (r) {
+      if (!r.ok) { var e = new Error('rest'); e.status = r.status; throw e; }
+      return opt.method === 'POST' ? null : r.json();
+    });
+  }
+  function nubeError(e) {
+    if (!nubeOn()) return 'Se ha cerrado la sesión de la nube. Vuelve a entrar abajo, en «Activar copia en la nube».';
+    if (e && e.status === 413) return 'La copia es demasiado grande para la nube. Prueba a borrar alguna foto de fondo.';
+    return 'No se ha podido guardar en la nube (¿sin internet?). Se volverá a intentar sola.';
+  }
+  function nubePendiente() { return hashStr(JSON.stringify(S)) !== nube.hash; }
+  function nubeStatus() {
+    if (nubeState.busy) return 'Guardando en la nube…';
+    if (nubeState.error) return nubeState.error;
+    if (!nube.last) return hayReales() ? 'Aún no hay ninguna copia en la nube.' : 'Las copias empezarán cuando tengas clientas de verdad.';
+    return 'Última copia: ' + fmtStamp.format(new Date(nube.last)) + (nubePendiente() ? ' · hay cambios por subir' : ' ✓');
+  }
+  function nubePintar() { var el = $('#nube-st'); if (el) el.textContent = nubeStatus(); }
+  // Sube una copia si algo ha cambiado. Nunca sube un móvil vacío o con solo los ejemplos,
+  // para no tapar la copia buena al estrenar un móvil nuevo.
+  function nubeSubir() {
+    clearTimeout(nubeState.timer);
+    if (!nubeOn() || nubeState.busy || !hayReales()) return Promise.resolve();
+    var txt = JSON.stringify(S), h = hashStr(txt);
+    if (h === nube.hash) return Promise.resolve();
+    nubeState.busy = true; nubePintar();
+    return sb('copias', { method: 'POST', headers: { Prefer: 'return=minimal' }, body: '{"datos":' + txt + '}' }).then(function () {
+      nube.hash = h; nube.last = Date.now(); nubeState.error = ''; writeLS(NUBEK, nube);
+    }, function (e) {
+      nubeState.error = nubeError(e);
+      if (nubeOn()) nubeLuego(300000);
+    }).then(function () {
+      nubeState.busy = false; nubePintar();
+      if (!nubeState.error && nubePendiente()) nubeLuego();
+      if (!nubeOn() && nav.view === 'ajustes') render();
+    });
+  }
+  function nubeLuego(ms) { if (!nubeOn()) return; clearTimeout(nubeState.timer); nubeState.timer = setTimeout(nubeSubir, ms || 20000); }
+  document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'hidden') nubeSubir(); });
+  window.addEventListener('online', function () { nubeState.error = ''; nubeSubir(); });
+
   // Las citas que llegan desde la landing tienen el título "💅 Nombre · Servicio" y el teléfono en la descripción.
   function parseEv(e) {
     var m = /^💅\s*(.+?)\s*·\s*(.+)$/.exec(e.titulo || ''), info = {};
@@ -737,7 +818,16 @@ label.upload input { position: absolute; opacity: 0; width: 1px; height: 1px; }
         '<div class="sec"><h2>Calendario</h2><div class="panel"><div class="between"><span>' + (calOn() ? '<b style="color:var(--ok)">✓ Conectado</b> a tu Google Calendar' : 'Sin conectar') + '</span>' +
         '<button class="btn sm" data-a="cal-config">' + (calOn() ? 'Cambiar' : 'Conectar') + '</button></div>' +
         '<p class="small muted" style="margin:0">Las citas que termines desde la agenda se ponen verdes en Google Calendar.</p></div></div>' +
-        '<div class="sec"><h2>Copia de seguridad</h2><div class="panel"><p class="small muted" style="margin:0">De momento los datos se guardan solo en este móvil. Cuando conectemos la nube se guardarán solos; mientras, haz una copia de vez en cuando y guárdala en Notas o envíatela por WhatsApp.</p>' +
+        '<div class="sec"><h2>Copia en la nube</h2><div class="panel">' + (nubeOn()
+          ? '<div class="between"><b style="color:var(--ok)">✓ Activada</b><span class="small muted">' + esc(nube.email || '') + '</span></div>' +
+            '<p class="small" id="nube-st" style="margin:0">' + esc(nubeStatus()) + '</p>' +
+            '<p class="small muted" style="margin:0">Cada vez que cambias algo se guarda sola una copia. Si cambias de móvil, entra aquí con tu email y recupérala.</p>' +
+            '<div class="row"><button class="btn" data-a="nube-ahora">Guardar ahora</button><button class="btn" data-a="nube-copias">Recuperar copia</button></div>' +
+            '<button class="link" data-a="nube-off" style="align-self:flex-start">Cerrar sesión de la nube</button>'
+          : (nube.out ? '<p style="color:#c0392b;margin:0;font-weight:500">Se ha cerrado la sesión de la nube. Vuelve a entrar para seguir guardando copias.</p>' : '') +
+            '<p class="small muted" style="margin:0">Guarda una copia de todo en internet, sola, cada vez que cambias algo. Solo tú puedes verla.</p>' +
+            '<button class="btn-main full" data-a="nube-login">Activar copia en la nube</button>') + '</div></div>' +
+        '<div class="sec"><h2>Copia a mano</h2><div class="panel"><p class="small muted" style="margin:0">Por si acaso: copia todos los datos como texto y guárdalos en Notas.</p>' +
         '<div class="row"><button class="btn" data-a="backup-copy">Copiar copia</button><button class="btn" data-a="backup-restore">Restaurar copia</button></div></div></div>' +
         (S.clients.some(function (c) { return c.ejemplo; }) ? '<button class="btn danger full" data-a="clear-examples">Borrar clientas de ejemplo</button>' : '') +
         '</div>';
@@ -952,6 +1042,30 @@ label.upload input { position: absolute; opacity: 0; width: 1px; height: 1px; }
           (d.error ? '<p style="color:#c0392b;margin:0;font-weight:500">' + esc(d.error) + '</p>' : ''),
         foot: '<button class="btn-main full" data-a="sheet-save">Restaurar</button>'
       };
+    },
+
+    nube: function (d) {
+      return {
+        title: 'Copia en la nube',
+        body: '<p style="margin:0">Entra con el email y la contraseña de la nube de missnails. La contraseña no se queda guardada en el móvil.</p>' +
+          '<label class="fld"><span>Email</span><input type="email" id="f-email" data-f="email" value="' + esc(d.email) + '" autocomplete="username" autocapitalize="off" spellcheck="false" maxlength="120"></label>' +
+          '<label class="fld"><span>Contraseña</span><input type="password" id="f-pass" data-f="pass" value="" autocomplete="current-password" maxlength="200"></label>' +
+          (d.testing ? '<p class="muted" style="margin:0">Entrando…</p>' : '') +
+          (d.error ? '<p style="color:#c0392b;margin:0;font-weight:500">' + esc(d.error) + '</p>' : ''),
+        foot: '<button class="btn-main full" data-a="sheet-save"' + (d.testing ? ' disabled' : '') + '>Entrar</button>'
+      };
+    },
+
+    nubeCopias: function (d) {
+      var body = d.error ? '<p style="color:#c0392b;margin:0;font-weight:500">' + esc(d.error) + '</p>'
+        : !d.rows ? '<p class="muted" style="margin:0">Buscando tus copias…</p>'
+        : !d.rows.length ? '<p class="muted" style="margin:0">Todavía no hay copias en la nube.</p>'
+        : (d.nuevo ? '<p style="margin:0">Hay copias tuyas en la nube. Elige la más reciente para recuperar tus clientas en este móvil.</p>' : '<p class="small muted" style="margin:0">Elige qué copia quieres recuperar. Se cambiarán todos los datos de este móvil por los de esa copia.</p>') +
+          '<div class="list">' + d.rows.map(function (r, i) {
+            return '<button class="item" data-a="nube-pick" data-id="' + r.id + '"><span></span><div><div class="t">' + esc(fmtStamp.format(new Date(r.creada)).replace(/^./, function (c) { return c.toUpperCase(); })) + '</div>' +
+              (i === 0 ? '<div class="s">La más reciente</div>' : '') + '</div><span class="muted">›</span></button>';
+          }).join('') + '</div>';
+      return { title: 'Recuperar de la nube', body: body + (d.loading ? '<p class="muted" style="margin:0">Descargando copia…</p>' : ''), foot: '<button class="btn full" data-a="sheet-close">' + (d.nuevo ? 'Ahora no' : 'Cerrar') + '</button>' };
     }
   };
 
@@ -1084,8 +1198,34 @@ label.upload input { position: absolute; opacity: 0; width: 1px; height: 1px; }
           S = data; save(); closeSheet(); go('inicio'); toast('Copia restaurada');
         });
       } catch (e) { d.error = 'Eso no parece una copia de la app. Comprueba que la has pegado entera.'; renderSheet(); }
+    },
+
+    nube: function (d) {
+      var email = String(d.email || '').trim(), pass = String(d.pass || '');
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !pass) { d.error = 'Escribe el email y la contraseña.'; return renderSheet(); }
+      d.testing = true; d.error = ''; renderSheet();
+      sbAuth('password', { email: email, password: pass }).then(function () {
+        d.pass = ''; nube.hash = ''; nube.last = 0; nubeState.error = ''; writeLS(NUBEK, nube);
+        if (hayReales()) { closeSheet(); render(); toast('Nube activada. Guardando la primera copia…'); nubeSubir(); }
+        else { render(); openSheet('nubeCopias', { nuevo: true }); nubeCargarLista(); }
+      }, function (e) {
+        d.testing = false; d.pass = '';
+        d.error = e.status === 400 ? 'El email o la contraseña no son correctos.' : e.status === 429 ? 'Demasiados intentos. Espera unos minutos.' : 'No se ha podido conectar. Revisa internet.';
+        renderSheet();
+      });
     }
   };
+
+  function nubeCargarLista() {
+    sb('copias?select=id,creada&order=creada.desc&limit=40').then(function (rows) {
+      if (!sheet || sheet.type !== 'nubeCopias') return;
+      sheet.d.rows = (Array.isArray(rows) ? rows : []).filter(function (r) { return /^\d+$/.test(String(r.id)) && !isNaN(new Date(r.creada)); });
+      renderSheet();
+    }, function (e) {
+      if (!sheet || sheet.type !== 'nubeCopias') return;
+      sheet.d.error = nubeOn() ? 'No se han podido leer las copias. Revisa internet.' : nubeError(e); renderSheet();
+    });
+  }
 
   // ---------- Acciones ----------
   var ACT = {
@@ -1191,6 +1331,36 @@ label.upload input { position: absolute; opacity: 0; width: 1px; height: 1px; }
       else toast('No se ha podido copiar en este navegador.');
     },
     'backup-restore': function () { openSheet('restaurar', {}); },
+    'nube-login': function () { openSheet('nube', { email: nube.email || '' }); },
+    'nube-ahora': function () {
+      if (!hayReales()) return toast('No hay clientas que guardar todavía.');
+      if (!nubePendiente()) { nubePintar(); return toast('Ya está todo guardado en la nube'); }
+      nubeState.error = ''; nubeSubir().then(function () { toast(nubeState.error ? 'No se ha podido guardar en la nube' : 'Copia guardada en la nube'); });
+    },
+    'nube-copias': function () { openSheet('nubeCopias', {}); nubeCargarLista(); },
+    'nube-pick': function (t) {
+      var id = t.dataset.id; if (!/^\d+$/.test(id) || sheet.d.loading) return;
+      sheet.d.loading = true; renderSheet();
+      sb('copias?select=datos&id=eq.' + id).then(function (rows) {
+        var data = rows && rows[0] ? cleanData(rows[0].datos) : null;
+        if (!data) throw new Error('datos');
+        confirmSheet('¿Recuperar esta copia?', 'Se cambiarán todos los datos de este móvil por los de la copia (' + data.clients.length + ' clientas, ' + data.visits.length + ' citas).', 'Recuperar', true, function () {
+          S = data; save(); nube.hash = hashStr(JSON.stringify(S)); writeLS(NUBEK, nube); clearTimeout(nubeState.timer);
+          closeSheet(); go('inicio'); toast('Copia recuperada');
+        });
+      }).catch(function () {
+        if (!sheet || sheet.type !== 'nubeCopias') return;
+        sheet.d.loading = false; sheet.d.error = 'No se ha podido descargar esa copia. Revisa internet e inténtalo otra vez.'; renderSheet();
+      });
+    },
+    'nube-off': function () {
+      confirmSheet('¿Cerrar sesión de la nube?', 'Este móvil dejará de guardar copias en la nube. Las copias que ya hay no se borran.', 'Cerrar sesión', true, function () {
+        var at = nube.at;
+        if (at) fetch(SB_URL + '/auth/v1/logout', { method: 'POST', headers: { apikey: SB_KEY, Authorization: 'Bearer ' + at } }).catch(function () {});
+        clearTimeout(nubeState.timer); nube = { email: nube.email }; nubeState.error = ''; writeLS(NUBEK, nube);
+        closeSheet(); render(); toast('Sesión de la nube cerrada');
+      });
+    },
     'clear-examples': function () {
       confirmSheet('¿Borrar las clientas de ejemplo?', 'Se borrarán Lucía, Marta y Ana con sus citas y tarjetas. Tus clientas de verdad no se tocan.', 'Borrar ejemplos', true, function () {
         var ids = S.clients.filter(function (c) { return c.ejemplo; }).map(function (c) { return c.id; });
@@ -1308,6 +1478,7 @@ label.upload input { position: absolute; opacity: 0; width: 1px; height: 1px; }
   }
 
   render();
+  setTimeout(nubeSubir, 4000);
 })();
 </script>
 </body></html>
